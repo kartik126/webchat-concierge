@@ -1,0 +1,225 @@
+<!--
+  Zero Missed Call - Webchat Concierge Widget
+  ============================================
+  Embed: paste this whole snippet just before </body> on the clinic's site.
+  Per-clinic config lives in the CONFIG block below - update these 4 values
+  per client before handing off the embed, everything else is shared code.
+-->
+<div id="zmc-widget-root"></div>
+<script>
+(function () {
+  // ---------------- CONFIG (edit per clinic) ----------------
+  const CONFIG = {
+    CLINIC_ID: "1",          // must match a row in the Clinic Config sheet
+    CLINIC_DISPLAY_NAME: "",             // shown in the widget header
+    WEBHOOK_URL: "",
+    ACCENT_COLOR: "#5C30EC",                        // calm clinical teal, override per clinic if needed
+    WELCOME_MESSAGE: "Hi! I can help you book an appointment or answer questions about the clinic. What can I help with?"
+  };
+  // ------------------------------------------------------------
+
+  const sessionId = "zmc_" + Math.random().toString(36).slice(2) + "_" + Date.now();
+  let isOpen = false;
+  let hasGreeted = false;
+
+  const style = document.createElement("style");
+  style.textContent = `
+    #zmc-launcher {
+      position: fixed; bottom: 20px; right: 20px; z-index: 999998;
+      width: 58px; height: 58px; border-radius: 50%;
+      background: ${CONFIG.ACCENT_COLOR}; border: none; cursor: pointer;
+      box-shadow: 0 4px 14px rgba(0,0,0,0.2);
+      display: flex; align-items: center; justify-content: center;
+      transition: transform 0.15s ease;
+    }
+    #zmc-launcher:hover { transform: scale(1.06); }
+    #zmc-launcher svg { width: 26px; height: 26px; fill: #fff; }
+
+    #zmc-panel {
+      position: fixed; bottom: 90px; right: 20px; z-index: 999999;
+      width: 340px; max-width: calc(100vw - 40px);
+      height: 460px; max-height: calc(100vh - 140px);
+      background: #fff; border-radius: 16px;
+      box-shadow: 0 12px 40px rgba(0,0,0,0.18);
+      display: none; flex-direction: column; overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+    #zmc-panel.open { display: flex; }
+
+    #zmc-header {
+      background: ${CONFIG.ACCENT_COLOR}; color: #fff;
+      padding: 14px 16px; font-size: 15px; font-weight: 600;
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    #zmc-header .zmc-sub { font-weight: 400; font-size: 12px; opacity: 0.85; margin-top: 2px; }
+    #zmc-close { background: none; border: none; color: #fff; font-size: 20px; cursor: pointer; line-height: 1; padding: 4px; opacity: 0.85; }
+    #zmc-close:hover { opacity: 1; }
+
+    #zmc-messages {
+      flex: 1; overflow-y: auto; padding: 14px; background: #F7F8F7;
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .zmc-msg { max-width: 82%; padding: 9px 12px; border-radius: 14px; font-size: 13.5px; line-height: 1.45; }
+    .zmc-msg.bot { align-self: flex-start; background: #fff; color: #222; border: 1px solid #E5E7E5; border-bottom-left-radius: 4px; }
+    .zmc-msg.user { align-self: flex-end; background: ${CONFIG.ACCENT_COLOR}; color: #fff; border-bottom-right-radius: 4px; }
+    .zmc-typing { align-self: flex-start; display: flex; align-items: center; gap: 8px; padding: 10px 12px; }
+    .zmc-typing-dots { display: flex; gap: 4px; }
+    .zmc-typing-dots span { width: 6px; height: 6px; border-radius: 50%; background: #B7BDB9; animation: zmc-bounce 1.2s infinite ease-in-out; }
+    .zmc-typing-dots span:nth-child(2) { animation-delay: 0.15s; }
+    .zmc-typing-dots span:nth-child(3) { animation-delay: 0.3s; }
+    .zmc-typing-text { font-size: 12.5px; color: #8A918C; font-style: italic; transition: opacity 0.25s ease; }
+    @keyframes zmc-bounce { 0%, 60%, 100% { transform: translateY(0); opacity: 0.5; } 30% { transform: translateY(-4px); opacity: 1; } }
+
+    #zmc-input-row { display: flex; border-top: 1px solid #E5E7E5; padding: 8px; gap: 6px; }
+    #zmc-input { flex: 1; border: 1px solid #DADEDA; border-radius: 20px; padding: 9px 14px; font-size: 13.5px; outline: none; }
+    #zmc-input:focus { border-color: ${CONFIG.ACCENT_COLOR}; }
+    #zmc-send { background: ${CONFIG.ACCENT_COLOR}; border: none; color: #fff; width: 36px; height: 36px; border-radius: 50%; cursor: pointer; flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
+    #zmc-send:disabled { opacity: 0.5; cursor: default; }
+    #zmc-send svg { width: 16px; height: 16px; fill: #fff; }
+
+    @media (prefers-reduced-motion: reduce) {
+      .zmc-typing span { animation: none; }
+      #zmc-launcher { transition: none; }
+    }
+  `;
+  document.head.appendChild(style);
+
+  const root = document.getElementById("zmc-widget-root");
+  root.innerHTML = `
+    <button id="zmc-launcher" aria-label="Open chat with ${CONFIG.CLINIC_DISPLAY_NAME}">
+      <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.03 2 11c0 2.4 1.06 4.57 2.8 6.17L4 22l5.1-1.36c.93.24 1.9.36 2.9.36 5.52 0 10-4.03 10-9S17.52 2 12 2z"/></svg>
+    </button>
+    <div id="zmc-panel">
+      <div id="zmc-header">
+        <div>
+          ${CONFIG.CLINIC_DISPLAY_NAME}
+          <div class="zmc-sub">Usually replies in a few seconds</div>
+        </div>
+        <button id="zmc-close" aria-label="Close chat">&times;</button>
+      </div>
+      <div id="zmc-messages"></div>
+      <div id="zmc-input-row">
+        <input id="zmc-input" type="text" placeholder="Type a message..." autocomplete="off" />
+        <button id="zmc-send" aria-label="Send message">
+          <svg viewBox="0 0 24 24"><path d="M2 21l21-9L2 3v7l15 2-15 2z"/></svg>
+        </button>
+      </div>
+    </div>
+  `;
+
+  const launcher = document.getElementById("zmc-launcher");
+  const panel = document.getElementById("zmc-panel");
+  const closeBtn = document.getElementById("zmc-close");
+  const messagesEl = document.getElementById("zmc-messages");
+  const inputEl = document.getElementById("zmc-input");
+  const sendBtn = document.getElementById("zmc-send");
+
+  function addMessage(text, sender) {
+    const div = document.createElement("div");
+    div.className = "zmc-msg " + sender;
+    div.textContent = text;
+    messagesEl.appendChild(div);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+
+  // Rotating filler phrases shown while waiting for the bot's reply.
+  const FILLER_PHRASES = [
+    "Thinking\u2026",
+    "Checking the calendar\u2026",
+    "Looking at open slots\u2026",
+    "Just a sec\u2026",
+    "Finding a good time\u2026",
+    "Checking availability\u2026",
+    "Almost there\u2026"
+  ];
+  let fillerInterval = null;
+
+  function showTyping() {
+    const div = document.createElement("div");
+    div.className = "zmc-typing";
+    div.id = "zmc-typing-indicator";
+    div.innerHTML =
+      '<div class="zmc-typing-dots"><span></span><span></span><span></span></div>' +
+      '<div class="zmc-typing-text" id="zmc-typing-text"></div>';
+    messagesEl.appendChild(div);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+
+    const textEl = document.getElementById("zmc-typing-text");
+    // start with a random phrase, then rotate
+    let idx = Math.floor(Math.random() * FILLER_PHRASES.length);
+    textEl.textContent = FILLER_PHRASES[idx];
+    fillerInterval = setInterval(function () {
+      const el = document.getElementById("zmc-typing-text");
+      if (!el) return;
+      // fade out, swap, fade in
+      el.style.opacity = "0";
+      setTimeout(function () {
+        idx = (idx + 1) % FILLER_PHRASES.length;
+        el.textContent = FILLER_PHRASES[idx];
+        el.style.opacity = "1";
+      }, 250);
+    }, 1800);
+  }
+
+  function hideTyping() {
+    if (fillerInterval) { clearInterval(fillerInterval); fillerInterval = null; }
+    const el = document.getElementById("zmc-typing-indicator");
+    if (el) el.remove();
+  }
+
+  async function sendMessage(text) {
+    addMessage(text, "user");
+    inputEl.value = "";
+    sendBtn.disabled = true;
+    showTyping();
+
+    try {
+      const res = await fetch(CONFIG.WEBHOOK_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clinic_id: CONFIG.CLINIC_ID,
+          session_id: sessionId,
+          message: text
+        })
+      });
+      const data = await res.json();
+      hideTyping();
+      addMessage(data.reply || "Sorry, something went wrong on our end. Please try calling the clinic directly.", "bot");
+    } catch (err) {
+      hideTyping();
+      addMessage("Sorry, I'm having trouble connecting right now. Please try calling the clinic directly.", "bot");
+    } finally {
+      sendBtn.disabled = false;
+      inputEl.focus();
+    }
+  }
+
+  launcher.addEventListener("click", function () {
+    isOpen = !isOpen;
+    panel.classList.toggle("open", isOpen);
+    if (isOpen && !hasGreeted) {
+      hasGreeted = true;
+      addMessage(CONFIG.WELCOME_MESSAGE, "bot");
+    }
+    if (isOpen) inputEl.focus();
+  });
+
+  closeBtn.addEventListener("click", function () {
+    isOpen = false;
+    panel.classList.remove("open");
+  });
+
+  sendBtn.addEventListener("click", function () {
+    const text = inputEl.value.trim();
+    if (text) sendMessage(text);
+  });
+
+  inputEl.addEventListener("keydown", function (e) {
+    if (e.key === "Enter") {
+      const text = inputEl.value.trim();
+      if (text) sendMessage(text);
+    }
+  });
+})();
+</script>
